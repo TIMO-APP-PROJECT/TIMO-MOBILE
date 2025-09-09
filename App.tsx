@@ -14,9 +14,9 @@ export default function App() {
   const [canGoBack, setCanGoBack] = useState(false);
   const [canGoForward, setCanGoForward] = useState(false);
   const [currentUrl, setCurrentUrl] = useState('');
+  const [apiData, setApiData] = useState<any>(null);
 
-  // 웹뷰에서 로드할 URL (원하는 웹사이트로 변경하세요)
-  const webViewUrl = 'https://github.com/TIMO-APP-PROJECT/TIMO';
+  const webViewUrl = 'https://timo-tau.vercel.app/';
 
   const handleNavigationStateChange = (navState: any) => {
     setCanGoBack(navState.canGoBack);
@@ -29,8 +29,31 @@ export default function App() {
     Alert.alert('웹페이지 로드 오류', nativeEvent.description);
   };
 
+  // 웹뷰에서 메시지 받기
+  const handleMessage = (event: any) => {
+    console.log('=== 메시지 수신 ===');
+    console.log('이벤트 전체:', event);
+    console.log('nativeEvent:', event.nativeEvent);
+    console.log('원본 데이터:', event.nativeEvent.data);
+
+    try {
+      const data = JSON.parse(event.nativeEvent.data);
+      console.log('파싱 성공:', data);
+
+      // 모든 메시지 처리 (타입 상관없이)
+      setApiData(data);
+      Alert.alert('메시지 받음!', `데이터: ${JSON.stringify(data)}`);
+    } catch (error) {
+      console.error('파싱 실패:', error);
+      console.log('파싱 실패한 원본 데이터:', event.nativeEvent.data);
+      Alert.alert(
+        '파싱 오류',
+        `오류: ${error.toString()}\n원본: ${event.nativeEvent.data}`
+      );
+    }
+  };
+
   const handleRefresh = () => {
-    // 웹뷰 새로고침 로직은 ref를 통해 구현 가능
     Alert.alert('새로고침', '웹페이지를 새로고침합니다.');
   };
 
@@ -60,13 +83,119 @@ export default function App() {
           style={styles.webview}
           onNavigationStateChange={handleNavigationStateChange}
           onError={handleError}
+          onMessage={handleMessage}
           startInLoadingState={true}
           scalesPageToFit={true}
           javaScriptEnabled={true}
           domStorageEnabled={true}
           allowsBackForwardNavigationGestures={true}
+          injectedJavaScript={`
+            // 앱과 통신하는 함수 정의
+            window.sendToApp = function(data) {
+              try {
+                const message = JSON.stringify({
+                  type: 'API_RESPONSE',
+                  payload: data,
+                  timestamp: Date.now()
+                });
+                console.log('웹에서 앱으로 전송:', message);
+                window.ReactNativeWebView.postMessage(message);
+              } catch (error) {
+                console.error('sendToApp 오류:', error);
+              }
+            };
+            
+            // fetch API 가로채기 - 실제 API 호출 감지
+            const originalFetch = window.fetch;
+            window.fetch = function(...args) {
+              console.log('API 호출 감지:', args[0]);
+              
+              return originalFetch.apply(this, args)
+                .then(response => {
+                  console.log('API 응답 받음:', response.status);
+                  
+                  // 응답 데이터를 앱으로 전송
+                  if (response.ok) {
+                    response.clone().json()
+                      .then(data => {
+                        console.log('API 응답 데이터:', data);
+                        window.sendToApp({
+                          url: args[0],
+                          status: response.status,
+                          data: data
+                        });
+                      })
+                      .catch(err => {
+                        console.log('JSON 파싱 실패, 텍스트로 시도');
+                        response.clone().text()
+                          .then(text => {
+                            window.sendToApp({
+                              url: args[0],
+                              status: response.status,
+                              data: text
+                            });
+                          });
+                      });
+                  }
+                  
+                  return response;
+                })
+                .catch(error => {
+                  console.error('API 호출 실패:', error);
+                  return Promise.reject(error);
+                });
+            };
+            
+            // XMLHttpRequest도 가로채기
+            const originalXHR = window.XMLHttpRequest;
+            window.XMLHttpRequest = function() {
+              const xhr = new originalXHR();
+              const originalSend = xhr.send;
+              
+              xhr.send = function(data) {
+                console.log('XHR 요청 감지');
+                
+                xhr.addEventListener('load', function() {
+                  if (xhr.status >= 200 && xhr.status < 300) {
+                    try {
+                      const responseData = JSON.parse(xhr.responseText);
+                      window.sendToApp({
+                        method: 'XHR',
+                        status: xhr.status,
+                        data: responseData
+                      });
+                    } catch {
+                      window.sendToApp({
+                        method: 'XHR',
+                        status: xhr.status,
+                        data: xhr.responseText
+                      });
+                    }
+                  }
+                });
+                
+                return originalSend.apply(this, arguments);
+              };
+              
+              return xhr;
+            };
+            
+            // 페이지 로드 완료 알림
+            console.log('웹뷰 JavaScript 로드 완료');
+            true;
+          `}
         />
       </View>
+
+      {/* API 데이터 표시 영역 */}
+      {apiData && (
+        <View style={styles.apiDataContainer}>
+          <Text style={styles.apiDataTitle}>📡 API 응답 데이터:</Text>
+          <Text style={styles.apiDataText} numberOfLines={3}>
+            {JSON.stringify(apiData, null, 2)}
+          </Text>
+        </View>
+      )}
 
       {/* 하단 네비게이션 바 */}
       <View style={styles.bottomBar}>
@@ -76,6 +205,12 @@ export default function App() {
         >
           <Text style={styles.navButtonText}>← 뒤로</Text>
         </TouchableOpacity>
+
+        <View style={styles.statusContainer}>
+          <Text style={styles.statusText}>
+            {apiData ? '✅ API 연결됨' : 'API 대기중'}
+          </Text>
+        </View>
 
         <TouchableOpacity
           style={[styles.navButton, !canGoForward && styles.disabledButton]}
@@ -168,5 +303,38 @@ const styles = StyleSheet.create({
     color: 'white',
     fontSize: 14,
     fontWeight: '600',
+  },
+  apiDataContainer: {
+    backgroundColor: '#F8F9FA',
+    borderTopWidth: 1,
+    borderTopColor: '#E0E0E0',
+    paddingHorizontal: 15,
+    paddingVertical: 10,
+    maxHeight: 100,
+  },
+  apiDataTitle: {
+    fontSize: 12,
+    fontWeight: 'bold',
+    color: '#4A90E2',
+    marginBottom: 5,
+  },
+  apiDataText: {
+    fontSize: 11,
+    color: '#666',
+    fontFamily: 'monospace',
+    backgroundColor: 'white',
+    padding: 8,
+    borderRadius: 4,
+    borderWidth: 1,
+    borderColor: '#E0E0E0',
+  },
+  statusContainer: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  statusText: {
+    fontSize: 12,
+    color: '#666',
+    fontWeight: '500',
   },
 });
